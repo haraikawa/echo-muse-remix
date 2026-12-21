@@ -1,0 +1,22 @@
+name: echo-music
+services:
+  music:
+    build: .
+    user: "${LOCAL_UID}:${LOCAL_GID}"
+    restart: unless-stopped
+    read_only: true
+    environment:
+      MUSIC_LAN: "${MUSIC_LAN:?Set MUSIC_LAN}"
+    ports:
+      - "${MUSIC_IP:?Set MUSIC_IP}:18443:18443"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 448m
+    cpus: 1.5
+    pids_limit: 96
+    volumes:
+      - ${HOME}/Music:/srv/Music:ro
+      - ./server.crt:/srv/server.crt:ro
+      - ./server.key:/srv/server.key:ro
+      - ./access:/srv/access:ro
+      - ./cache:/srv/cache
