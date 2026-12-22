@@ -10,6 +10,12 @@ internal fun musicTime(seconds:Int)="%d:%02d".format(seconds/60,seconds%60)
 internal fun musicOrder(list:List<Song>,current:Song?,shuffle:Boolean)=
     if(!shuffle || current==null)list else listOf(current)+list.filter {it.id!=current.id}.shuffled()
 
+internal fun musicBatch(items:List<Song>,shuffle:Boolean):List<Song> =
+    if(shuffle)items.shuffled() else items.toList()
+
+internal fun refreshMusicOrder(order:List<Song>,byId:Map<String,Song>) =
+    order.mapNotNull {byId[it.id]}
+
 internal class MusicPlayer(context:Context,private val scope:CoroutineScope,private val change:()->Unit){
     private val prefs=context.getSharedPreferences("music",0)
     private val dir=context.filesDir
@@ -37,8 +43,10 @@ internal class MusicPlayer(context:Context,private val scope:CoroutineScope,priv
     private var artJob:Job?=null
     private var loadJob:Job?=null
     private var wantPlay=false
+    var index=MusicIndex(emptyList());private set
     var library=listOf<Song>();private set
     private var selection=listOf<Song>()
+    private var scoped=false
     val recent get()=prefs.getString("recent","").orEmpty().split(",").mapNotNull {id->library.find {it.id==id}}
     var queue=listOf<Song>();private set
     var current:Song?=null;private set
@@ -58,15 +66,24 @@ internal class MusicPlayer(context:Context,private val scope:CoroutineScope,priv
         busy=true;status="ライブラリを読み込み中…";change()
         scope.launch {
             try{
-                val (source,items)=withContext(Dispatchers.IO){
+                val (source,items,catalog)=withContext(Dispatchers.IO){
                     val source=MusicSource(dir)
-                    source to source.library()
+                    val tracks=source.library()
+                    Triple(source,tracks,MusicIndex(tracks))
                 }
                 api=source
+                index=catalog
                 library=items
                 current=items.find {it.id==(current?.id ?: prefs.getString("id",null))} ?: if(playing) current else null
-                selection=items
-                queue=musicOrder(selection,current,shuffle)
+                if(scoped){
+                    // A library refresh must not replace an artist queue with the full library.
+                    val byId=items.associateBy {it.id}
+                    selection=refreshMusicOrder(selection,byId)
+                    queue=refreshMusicOrder(queue,byId)
+                }else{
+                    selection=items
+                    queue=musicOrder(selection,current,shuffle)
+                }
                 if(current!=null && cover==null) art(current!!)
                 status=if(items.isEmpty())"Music に曲がありません" else ""
             }catch(e:Exception){status="接続できません。再試行してください"}
@@ -87,7 +104,17 @@ internal class MusicPlayer(context:Context,private val scope:CoroutineScope,priv
         if(queue.isEmpty())return null
         return queue[Math.floorMod(queue.indexOf(current)+delta,queue.size)]
     }
+    fun playAll(items:List<Song>,mix:Boolean){
+        if(items.isEmpty())return
+        scoped=true
+        shuffle=mix
+        repeat=false
+        selection=items
+        queue=musicBatch(items,mix)
+        select(queue.first(),0)
+    }
     fun choose(song:Song,items:List<Song>){
+        scoped=true
         selection=items
         queue=musicOrder(items,song,shuffle)
         if(song!=current || !playing)select(song,if(song==current)seconds else 0) else change()
@@ -150,6 +177,7 @@ internal class MusicPlayer(context:Context,private val scope:CoroutineScope,priv
         if(abandon)audio.abandonAudioFocusRequest(focus)
         change()
     }
+    fun cancelResume(){resumeAfterCall=false}
     fun call(active:Boolean){
         if(active==interrupted)return
         interrupted=active
