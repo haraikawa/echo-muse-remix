@@ -2,7 +2,9 @@
 
 Echo Show 5 第2世代を机に置いて、時間、天気、次の予定、タスク、目標を一目で確認するための改造例です。画面右のアバターをタップして Muse と話せます。
 
-**開発者向けのアルファ版です。** [Atsushi Nakamura さんの echo-muse](https://github.com/nuitsjp/echo-muse) に差分を適用してビルドします。音声接続、ウェイクワード、ペアリング、アバター表示と会話画面の基本レイアウトは上流を継承しています。[原作者の導入記事](https://zenn.dev/nuits_jp/articles/2026-12-19-echo-show-5-muse) も参照してください。
+**開発者向けのアルファ版です。** 現行版は [muse-gadget-android v0.1.0](https://github.com/nuitsjp/muse-gadget-android/releases/tag/v0.1.0) に音声専用サブ対応の [side.1](sdk/README.md) を加えています。アプリと SDK の両方に差分を適用してください。
+
+ [Atsushi Nakamura さんの echo-muse](https://github.com/nuitsjp/echo-muse) に差分を適用してビルドします。音声接続、ウェイクワード、ペアリング、アバター表示と会話画面の基本レイアウトは上流を継承しています。[原作者の導入記事](https://zenn.dev/nuits_jp/articles/2026-12-19-echo-show-5-muse) も参照してください。
 
 | やりたいこと | 最初の設定 |
 | --- | --- |
@@ -18,41 +20,52 @@ Echo Show 5 第2世代を机に置いて、時間、天気、次の予定、タ�
 ## 導入前に
 
 - Amazon、Muse 公式の Echo 対応ではありません。LineageOS 18.1 導入済みの環境を想定しています。OS 変更で端末の起動不能やデータ消失が起こり得ます。復旧方法を確認してください。
-- 実機で確認したのは別構成の個人版です。この公開用の組み合わせ、Google Tasks との往復、音声メモ、メインへの引き継ぎは実機未検証です。
+- この公開版はビルドと自動テストまで確認しています。実機での動作報告は別構成の個人版のものです。公開版の実機通話、Google Tasks、音声メモ、メインへの引き継ぎは未検証です。
 - この差分は上流と同じアプリIDを使います。アンインストールでペアリングやタスク、メモが消えます。別署名のAPKで上書きできない場合に安易に削除しないでください。
 - 音声操作は近くの人も利用でき、Muse の連携権限に影響します。構造化したボタン操作にも、外部の予定名やタスク名などを Muse が命令と取り違えるプロンプト注入のリスクが残ります。共有端末では権限を絞ってください。詳しくは [連携の制約](MUSE.md#制約と確認方法) を参照してください。
 
 ## 適用手順
 
-上流の [a3bbd45](https://github.com/nuitsjp/echo-muse/tree/a3bbd455ac6d8755add73a12673a171af20221e3) で検証しています。新しい作業用フォルダにこのリポジトリを echo-muse-remix という名前で置き、隣に上流を取得します。以下は PowerShell 用です。手元の変更がある既存フォルダには上書きしないでください。
+JDK 17、Android SDK Platform 35、Git を用意し、ANDROID_HOME を設定してください。以下は PowerShell の例です。作業用の親フォルダを用意してから、3つのリポジトリを新規取得します。旧版の作業フォルダとは分けてください。
 
-```powershell
+| 取得先 | 固定版 | 適用するファイル |
+| --- | --- | --- |
+| echo-muse | [447781e](https://github.com/nuitsjp/echo-muse/tree/447781e1d2dffd34833b582a90a97f4d11cd53b2) | dashboard.patch と overlay/app |
+| echo-muse/sdk | [v0.1.0](https://github.com/nuitsjp/muse-gadget-android/tree/1dbb81c34e64481b95f1b26e659d280a942a209b) | sdk/voice-side.patch |
+
+~~~powershell
 cd C:\work
-git clone https://github.com/haraikawa/echo-muse-remix.git echo-muse-remix
-```
+~~~
 
-```powershell
-git clone -c core.autocrlf=false https://github.com/nuitsjp/echo-muse.git echo-muse
-git -C echo-muse checkout --detach a3bbd455ac6d8755add73a12673a171af20221e3
-git -C echo-muse apply --check ../echo-muse-remix/dashboard.patch
-```
-
-チェックが通ったら以下を実行します。
-
-```powershell
-git -C echo-muse apply ../echo-muse-remix/dashboard.patch
+~~~powershell
+$ErrorActionPreference = "Stop"
+function Invoke-RemixGit {
+    & git @args
+    if ($LASTEXITCODE -ne 0) { throw "Git operation failed" }
+}
+Invoke-RemixGit clone -c core.autocrlf=false https://github.com/haraikawa/echo-muse-remix.git echo-muse-remix
+Invoke-RemixGit clone -c core.autocrlf=false https://github.com/nuitsjp/echo-muse.git echo-muse
+Invoke-RemixGit -C echo-muse checkout --detach 447781e1d2dffd34833b582a90a97f4d11cd53b2
+Invoke-RemixGit clone -c core.autocrlf=false --branch v0.1.0 --depth 1 https://github.com/nuitsjp/muse-gadget-android.git echo-muse/sdk
+if ((Invoke-RemixGit -C echo-muse/sdk rev-parse HEAD) -ne "1dbb81c34e64481b95f1b26e659d280a942a209b") { throw "SDK version mismatch" }
+Invoke-RemixGit -C echo-muse apply --check ../echo-muse-remix/dashboard.patch
+Invoke-RemixGit -C echo-muse/sdk apply --check ../../echo-muse-remix/sdk/voice-side.patch
+Invoke-RemixGit -C echo-muse apply ../echo-muse-remix/dashboard.patch
+Invoke-RemixGit -C echo-muse/sdk apply ../../echo-muse-remix/sdk/voice-side.patch
 Copy-Item -Path .\echo-muse-remix\overlay\app -Destination .\echo-muse -Recurse -Force
-```
+~~~
 
-```powershell
+~~~powershell
 cd C:\work\echo-muse
-```
+~~~
 
-```powershell
-.\gradlew.bat testDebugUnitTest assembleDebug
-```
+~~~powershell
+.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :sdk:media-rtc:testDebugUnitTest --tests "*VoiceSideChatTest" --tests "*CallSilenceTimerTest" --tests "*SpeechActivityTest"
+~~~
 
-JDK 17 と Android SDK Platform 35 を用意し、ANDROID_HOME に SDK の場所を指定します。初回のビルドには依存関係のダウンロードが必要です。APK は echo-muse/app/build/outputs/apk/debug/app-debug.apk に生成されます。端末へのインストール、SDKトークンの登録とペアリングは[対象版の README](https://github.com/nuitsjp/echo-muse/tree/a3bbd455ac6d8755add73a12673a171af20221e3) を参照してください。
+初回は依存関係のダウンロードが必要です。APK は app/build/outputs/apk/debug/app-debug.apk に生成されます。端末へのインストールとペアリングは[対象版の README](https://github.com/nuitsjp/echo-muse/tree/447781e1d2dffd34833b582a90a97f4d11cd53b2) を参照してください。
+
+既存の環境から更新する場合は同じ署名鍵を使い、データ復旧手段を確認してください。古いペアリング情報に pairing_id がない場合は再ペアリングが必要になることがあります。更新後の確認方法と次回のSDK更新手順は [SDK の差分と移行時の注意](sdk/README.md) を参照してください。
 
 ## タスクとダッシュボード
 

@@ -1,0 +1,156 @@
+diff --git a/media-rtc/src/main/java/jp/nuits/muse/protocol/RealtimeVoiceCall.kt b/media-rtc/src/main/java/jp/nuits/muse/protocol/RealtimeVoiceCall.kt
+index c00350c68116ef923d96ecfb0972c846c36d5b89..6f329ae94a9e55c575dba074d5a932fc8cd20aae 100644
+--- a/media-rtc/src/main/java/jp/nuits/muse/protocol/RealtimeVoiceCall.kt
++++ b/media-rtc/src/main/java/jp/nuits/muse/protocol/RealtimeVoiceCall.kt
+@@ -361,7 +361,19 @@ class RealtimeVoiceCall(
+         }
+     }
+ 
+-    suspend fun run(source: VoicePcmSource, sink: VoicePcmSink): String {
++    private var side: VoiceSideChat? = null
++    private val started = java.util.concurrent.atomic.AtomicBoolean(false)
++
++    suspend fun run(source: VoicePcmSource, sink: VoicePcmSink): String =
++        runOnce(source, sink, null)
++
++    /** A missing or mismatched thread acknowledgement aborts before microphone input. */
++    suspend fun runInSideChat(source: VoicePcmSource, sink: VoicePcmSink, chat: VoiceSideChat): String =
++        runOnce(source, sink, chat)
++
++    private suspend fun runOnce(source: VoicePcmSource, sink: VoicePcmSink, chat: VoiceSideChat?): String {
++        check(started.compareAndSet(false, true)) { "Use a new instance for each call" }
++        side = chat
+         sinkRef = sink
+         val startedMonoMs = System.currentTimeMillis()
+         var endReason = "remote_end"
+@@ -418,6 +430,7 @@ class RealtimeVoiceCall(
+                 if (!screen) put("screen", false)
+             }
+         admissionSent = true
++        side?.address(startRecord)
+         sendEvent(startRecord)
+         sendEvent(JSONObject().put("type", "hatch.voice.capability.offer").put("end_call_stop", 1))
+         s.waitResponse()
+@@ -495,6 +508,7 @@ class RealtimeVoiceCall(
+ 
+     private suspend fun handleNdjsonEvent(event: JSONObject) {
+         val kind = event.optString("type", "")
++        if (ready.isCompleted) side?.observe(event, callId)
+         when (kind) {
+             "error" -> {
+                 val code = event.optJSONObject("error")?.optString("code", "")
+@@ -509,6 +523,7 @@ class RealtimeVoiceCall(
+                 }
+                 val sid = event.optString("session_id", "").trim()
+                 if (sid.isEmpty()) throw IOException("Missing voice session_id")
++                side?.confirm(event)
+                 ready.complete(Unit)
+                 onEvent(VoiceCallEvent.Ready)
+             }
+@@ -859,6 +874,7 @@ class RealtimeVoiceCall(
+                         .put("call_id", callId)
+                         .put("call_started_at", ISO_MS_FMT.format(startedAt))
+                         .put("call_ended_at", ISO_MS_FMT.format(endedAt))
++                        .also { side?.address(it) }
+                         .toString()
+                         .toByteArray(Charsets.UTF_8)
+                     try {
+diff --git a/media-rtc/src/main/java/jp/nuits/muse/protocol/VoiceSideChat.kt b/media-rtc/src/main/java/jp/nuits/muse/protocol/VoiceSideChat.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..a61a6d8f3c4d18b55c27d93a1b64b8cb11df61c2
+--- /dev/null
++++ b/media-rtc/src/main/java/jp/nuits/muse/protocol/VoiceSideChat.kt
+@@ -0,0 +1,39 @@
++package jp.nuits.muse.protocol
++
++import java.io.IOException
++import org.json.JSONObject
++
++/** Metadata from the verified audio stream. Callbacks run on the receive loop. */
++class VoiceSideChat(
++    private val threadId: String,
++    private val onSubmission: (String) -> Unit = {},
++    private val onTranscript: (String) -> Unit = {},
++) {
++    init {
++        require(threadId.isNotBlank() && threadId == threadId.trim() && threadId.length <= 512)
++        require(threadId.none { it.isISOControl() })
++    }
++
++    internal fun address(body: JSONObject) {
++        body.put("thread_id", threadId)
++    }
++
++    internal fun confirm(event: JSONObject) {
++        if (event.opt("thread_id") != threadId) throw IOException("Voice side chat not confirmed")
++    }
++
++    internal fun observe(event: JSONObject, callId: String) {
++        if (event.has("thread_id") && event.opt("thread_id") != threadId) return
++        if (event.has("call_id") && event.opt("call_id") != callId) return
++        when (event.opt("type")) {
++            "hatch.voice.turn_started" -> {
++                val id = event.opt("submission_message_id") as? String ?: return
++                if (id.isNotBlank() && id.length <= 512) onSubmission(id)
++            }
++            "conversation.item.input_audio_transcription.completed" -> {
++                val text = (event.opt("transcript") as? String)?.trim() ?: return
++                if (text.length in 1..1024) onTranscript(text)
++            }
++        }
++    }
++}
+diff --git a/media-rtc/src/test/java/jp/nuits/muse/protocol/VoiceSideChatTest.kt b/media-rtc/src/test/java/jp/nuits/muse/protocol/VoiceSideChatTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..fcf7699d9ebff8e7a8fbf623c30d06b5c19eee15
+--- /dev/null
++++ b/media-rtc/src/test/java/jp/nuits/muse/protocol/VoiceSideChatTest.kt
+@@ -0,0 +1,48 @@
++package jp.nuits.muse.protocol
++
++import java.io.IOException
++import org.json.JSONObject
++import org.junit.Assert.*
++import org.junit.Test
++
++class VoiceSideChatTest {
++    private val ids = mutableListOf<String>()
++    private val speech = mutableListOf<String>()
++    private val chat = VoiceSideChat("test-side", { ids.add(it) }, { speech.add(it) })
++
++    @Test fun addressAndAcknowledge() {
++        val body = JSONObject().put("call_id", "call")
++        chat.address(body)
++        assertEquals("test-side", body.getString("thread_id"))
++        chat.confirm(body)
++        assertEquals("call", body.getString("call_id"))
++    }
++
++    @Test fun neverFallbackToMain() {
++        for (id in listOf(null, JSONObject.NULL, 5, "", "wrong")) {
++            assertThrows(IOException::class.java) { chat.confirm(JSONObject().put("thread_id", id)) }
++        }
++        for (id in listOf("", " ", " bad", "test\nside", "a".repeat(513))) {
++            assertThrows(IllegalArgumentException::class.java) { VoiceSideChat(id) }
++        }
++    }
++
++    @Test fun inputOnly() {
++        val event = JSONObject().put("type", "hatch.voice.turn_started").put("submission_message_id", "s1")
++        chat.observe(event, "call")
++        event.put("type", "conversation.item.input_audio_transcription.completed").put("transcript", "  test  ")
++        chat.observe(event, "call")
++        chat.observe(event.put("type", "response.audio_transcript.done"), "call")
++        assertEquals(listOf("s1"), ids)
++        assertEquals(listOf("test"), speech)
++    }
++
++    @Test fun ignoreMismatchedOrInvalid() {
++        val e = JSONObject().put("type", "conversation.item.input_audio_transcription.completed")
++        chat.observe(e.put("transcript", 123), "call")
++        chat.observe(e.put("transcript", "x".repeat(1025)), "call")
++        chat.observe(e.put("transcript", "test").put("thread_id", "other"), "call")
++        chat.observe(e.put("thread_id", "test-side").put("call_id", "other"), "call")
++        assertTrue(speech.isEmpty())
++    }
++}

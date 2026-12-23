@@ -1,9 +1,8 @@
 package jp.nuits.echomuse.ui
 
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import jp.nuits.echomuse.protocol.LinkSession
-import jp.nuits.echomuse.protocol.NoiseHeader
+import jp.nuits.muse.protocol.LinkSession
+import jp.nuits.muse.protocol.subscribeChat
 
 /** Only live user rows with a submission id announced by this exact audio call. */
 internal class VoiceCaptions(private val thread:String,private val emit:(String)->Unit){
@@ -39,25 +38,6 @@ internal class VoiceCaptions(private val thread:String,private val emit:(String)
         emit(text)
     }
     suspend fun subscribe(session:LinkSession){
-        val stream=session.openStreamRequest("POST","/chat/subscribe",
-            headers=listOf(NoiseHeader("Content-Type","application/json"),NoiseHeader("Accept","application/x-ndjson")))
-        try{
-            stream.sendBody(JSONObject().put("session_id",thread).toString().toByteArray(),true)
-            stream.waitResponse()
-            android.util.Log.i("EchoMuse","Caption subscription ready")
-            val line=ByteArrayOutputStream()
-            while(true){
-                val chunk=stream.readChunk() ?: break
-                for(c in chunk){
-                    if(c.toInt()==10){
-                        if(line.size()>0)runCatching {JSONObject(line.toString("UTF-8"))}.getOrNull()?.let {row(it)}
-                        line.reset()
-                    }else{
-                        if(line.size()>=262144)return
-                        line.write(c.toInt())
-                    }
-                }
-            }
-        }finally{kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){stream.close()}}
+        session.subscribeChat(thread){row(it)}
     }
 }
